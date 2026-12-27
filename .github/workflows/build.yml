@@ -17,6 +17,8 @@ jobs:
           cp engine.dart app/lib/vanta_engine.dart
           cp vanta_engine.h vanta_engine.cpp app/src/
           cp build.dart app/hook/
+                    cp editor.dart app/lib/
+          cp MainActivity.kt app/android/app/src/main/kotlin/com/example/vanta_studio/
           rm -rf app/test
           cd app
           flutter pub add ffi path_provider hooks code_assets native_toolchain_c android_libcpp_shared

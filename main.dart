@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'vanta_engine.dart';
+import 'editor.dart';
 
 void main() => runApp(MaterialApp(
     debugShowCheckedModeBanner: false,
@@ -35,7 +36,10 @@ class _HomeState extends State<Home> {
     for (final f in dir.listSync().whereType<File>()) {
       if (!f.path.endsWith('.vanta')) continue;
       try {
-        found.add(jsonDecode(f.readAsStringSync()) as Map<String, dynamic>);
+        found.add({
+          ...jsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
+          '_path': f.path
+        });
       } catch (_) {/* skip damaged files */}
     }
     if (mounted) setState(() => projects = found);
@@ -83,7 +87,14 @@ class _HomeState extends State<Home> {
                 for (final p in projects)
                   ListTile(
                       title: Text('${p['name']}'),
-                      subtitle: Text('${p['width']}×${p['height']}'))
+                      subtitle: Text('${p['width']}×${p['height']}'),
+                      onTap: () async {
+                        await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => Editor(p['_path'] as String)));
+                        await load();
+                      })
               ]),
       );
 }

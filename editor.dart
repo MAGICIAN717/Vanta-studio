@@ -11,10 +11,19 @@ const _media = MethodChannel('vanta/media');
 const _props = <String, (double, double, double)>{
   'x': (0, -2000, 2000), 'y': (0, -2000, 2000),
   'scaleX': (1, 0.05, 5), 'scaleY': (1, 0.05, 5),
-  'rotation': (0, -360, 360), 'opacity': (1, 0, 1), 'blur': (0, 0, 50),
+  'rotation': (0, -360, 360), 'anchorX': (0, -1000, 1000),
+  'anchorY': (0, -1000, 1000), 'opacity': (1, 0, 1), 'blur': (0, 0, 50),
 };
 const _eases = [Curves.linear, Curves.easeIn, Curves.easeOut, Curves.easeInOut];
-const _easeNames = ['Linear', 'Ease in', 'Ease out', 'Ease in-out'];
+const _easeNames = ['Linear', 'Ease in', 'Ease out', 'Ease in-out', 'Hold'];
+
+// Limits for typed values; sliders cover a smaller everyday range.
+double limit(String n, double v) => switch (n) {
+      'opacity' => v.clamp(0.0, 1.0),
+      'blur' => v.clamp(0.0, 50.0),
+      'scaleX' || 'scaleY' => v.clamp(0.01, 100.0),
+      _ => v.clamp(-100000.0, 100000.0),
+    };
 
 /// A property is a number, or a list of [frame, value, ease] keyframes.
 double valueAt(dynamic p, int f) {
@@ -24,7 +33,8 @@ double valueAt(dynamic p, int f) {
   for (var i = 1; i < keys.length; i++) {
     final a = keys[i - 1], b = keys[i];
     if (f <= b[0]) {
-      final t = _eases[a[2] as int].transform((f - a[0]) / (b[0] - a[0]));
+      if (a[2] == 4 && f < b[0]) return (a[1] as num).toDouble();
+      final t = _eases[a[2] == 4 ? 0 : a[2] as int].transform((f - a[0]) / (b[0] - a[0]));
       return a[1] + (b[1] - a[1]) * t;
     }
   }
@@ -48,7 +58,8 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   String prop = 'x';
   double zoom = 3, drag = 0, baseSx = 1, baseSy = 1, baseRot = 0;
   Offset last = Offset.zero;
-  bool busy = false;
+  bool busy = false, linked = true;
+  double? copied;
 
   List get assets => project['assets'] as List;
   List get layers => project['compositions'][0]['layers'] as List;
@@ -64,6 +75,11 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
     super.initState();
     final comps = project['compositions'] as List;
     if (comps.isEmpty) comps.add(<String, dynamic>{'layers': []});
+    for (final l in layers) {
+      for (final e in _props.entries) {
+        (l['props'] as Map).putIfAbsent(e.key, () => e.value.$1);
+      }
+    }
     ticker = createTicker((elapsed) {
       final f = playFrom + elapsed.inMicroseconds * fps ~/ 1000000;
       if (f >= length) ticker.stop();
@@ -107,7 +123,7 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
   // Writes a value: updates/adds a keyframe if animated, else sets the constant.
   void put(String name, double v) {
     final l = layer!;
-    v = v.clamp(_props[name]!.$2, _props[name]!.$3).toDouble();
+    v = limit(name, v);
     final p = l['props'][name];
     if (p is! List) {
       l['props'][name] = v;
@@ -120,6 +136,74 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
       p.add([local, v, 0]);
       p.sort((a, b) => (a[0] as int).compareTo(b[0] as int));
     }
+  }
+
+  // Call inside edit(), or after checkpoint().
+  void change(String name, double v) {
+    v = limit(name, v);
+    final other = name == 'scaleX'
+        ? 'scaleY'
+        : name == 'scaleY'
+            ? 'scaleX'
+            : null;
+    if (linked && other != null) {
+      final ratio = v / valueAt(layer!['props'][name], local);
+      put(other, valueAt(layer!['props'][other], local) * ratio);
+    }
+    final anchor = name == 'anchorX' || name == 'anchorY';
+    if (anchor && layer!['props'][name] is! List) {
+      // Shift position so that moving the pivot does not move the picture.
+      double at(String n) => valueAt(layer!['props'][n], local);
+      final d = v - at(name);
+      final dx = name == 'anchorX' ? d : 0.0, dy = name == 'anchorY' ? d : 0.0;
+      final r = at('rotation') * pi / 180;
+      final sx = dx * at('scaleX'), sy = dy * at('scaleY');
+      shift('x', sx * cos(r) - sy * sin(r) - dx);
+      shift('y', sx * sin(r) + sy * cos(r) - dy);
+    }
+    put(name, v);
+  }
+
+  void shift(String name, double by) {
+    final p = layer!['props'][name];
+    if (p is List) {
+      for (final k in p) {
+        k[1] += by;
+      }
+    } else {
+      layer!['props'][name] = p + by;
+    }
+  }
+
+  void jump(int direction) {
+    final p = layer!['props'][prop];
+    if (p is! List) return;
+    final times = [for (final k in p) layer!['start'] + k[0] as int];
+    final found = direction > 0
+        ? times.where((t) => t > frame)
+        : times.reversed.where((t) => t < frame);
+    if (found.isNotEmpty) setState(() => frame = max(0, found.first));
+  }
+
+  Future<void> typeValue() async {
+    var text = '';
+    final entered = await showDialog<String>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: Text(prop),
+              content: TextField(
+                  autofocus: true,
+                  keyboardType: const TextInputType.numberWithOptions(
+                      signed: true, decimal: true),
+                  onChanged: (t) => text = t),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(c, text),
+                    child: const Text('Set'))
+              ],
+            ));
+    final v = double.tryParse(entered ?? '');
+    if (v != null && v.isFinite && mounted) edit(() => change(prop, v));
   }
 
   void toggleKey() => edit(() {
@@ -238,8 +322,12 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
                 offset: Offset(v('x'), v('y')),
                 child: Transform.rotate(
                     angle: v('rotation') * pi / 180,
+                    origin: Offset(v('anchorX'), v('anchorY')),
                     child: Transform.scale(
-                        scaleX: v('scaleX'), scaleY: v('scaleY'), child: w)))));
+                        scaleX: v('scaleX'),
+                        scaleY: v('scaleY'),
+                        origin: Offset(v('anchorX'), v('anchorY')),
+                        child: w)))));
   }
 
   Widget preview() => Container(
@@ -413,15 +501,41 @@ class _EditorState extends State<Editor> with SingleTickerProviderStateMixin {
                 max: r.$3,
                 value: v.clamp(r.$2, r.$3).toDouble(),
                 onChangeStart: can ? (_) => checkpoint() : null,
-                onChanged: can ? (n) => setState(() => put(prop, n)) : null,
+                onChanged: can ? (n) => setState(() => change(prop, n)) : null,
                 onChangeEnd: can ? (_) => save() : null)),
-        Text('${v.toStringAsFixed(2)}  '),
+        TextButton(
+            onPressed: can ? typeValue : null,
+            child: Text(v.toStringAsFixed(2))),
       ]),
+      SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            button(Icons.skip_previous, 'Previous keyframe',
+                p is List ? () => jump(-1) : null),
+            button(Icons.skip_next, 'Next keyframe',
+                p is List ? () => jump(1) : null),
+            button(Icons.restart_alt, 'Reset value',
+                can ? () => edit(() => change(prop, r.$1)) : null),
+            button(Icons.content_copy, 'Copy value',
+                () => setState(() => copied = v)),
+            button(Icons.content_paste, 'Paste value',
+                can && copied != null
+                    ? () => edit(() => change(prop, copied!))
+                    : null),
+            button(Icons.delete_sweep, 'Remove all keyframes',
+                p is List && editable != null
+                    ? () => edit(() => l['props'][prop] = v)
+                    : null),
+            FilterChip(
+                label: const Text('Link scale'),
+                selected: linked,
+                onSelected: (on) => setState(() => linked = on)),
+          ])),
       if (before.isNotEmpty)
         DropdownButton<int>(
             value: before.last[2] as int,
             items: [
-              for (var i = 0; i < 4; i++)
+              for (var i = 0; i < 5; i++)
                 DropdownMenuItem(value: i, child: Text(_easeNames[i]))
             ],
             onChanged: editable == null
